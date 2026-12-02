@@ -129,6 +129,7 @@ Solvers come in two families, and which one an action belongs to decides what it
 | `match` | — | Reads an existing target record ID out of the error and treats the record as already migrated. The ID is taken from **capture group 1** of `message`, so the pattern must contain a group |
 | `extract_column` | `replaceWith`, `fromFields` | Clears the offending field and retries. The field name comes from capture group 1 of `message`, or from the error's own `fields` list when `fromFields` is true. `replaceWith: null` drops the field outright — unlike `fix`, a dropped field is *not* restored later |
 | `append_random` | `changeFields: [{ field, length }]` | Appends `.` and `length` random characters to each field and retries. For uniqueness constraints on names and external IDs |
+| `retry_separately` | — | Retries the record unchanged, but in a request of its own instead of batched with other records — for an error that comes from what the record was sent with (row locks, mixed DML, limits shared across the batch) rather than from the record. Covers one attempt: if it fails again, the next solver or the user decides |
 
 **Whole-operation errors** — the API call itself failed, so there is no single record to blame:
 
@@ -150,7 +151,7 @@ Worth knowing:
 - `match` does nothing here and is passed over — the record is already in the target, and the update is addressed to it — so the error falls to the next matching solver. It is not among the answers the user is offered either.
 - `fix` has nothing to stash for later: the update pass *is* the later pass, so the value — the solver's, or the one the user types — is what the field ends up holding. An error a solver dealt with is still reported, marked as fixed and naming the solver, so the run says the source value did not survive.
 
-Everything else is as it is during the insert: `r`/`ra` send the record again, `a` writes a solver on the spot, `s` leaves the record's update undone and reports it, and `h` writes the report and stops the run — with the `afterMigration` scripts still closing it out.
+Everything else is as it is during the insert: `r`/`ra` send the record again, `rs` sends it again in a request of its own, `a` writes a solver on the spot, `s` leaves the record's update undone and reports it, and `h` writes the report and stops the run — with the `afterMigration` scripts still closing it out.
 
 ### Files
 

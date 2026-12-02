@@ -191,6 +191,15 @@ interface AppendRandomSolver extends Solver {
     }[];
 }
 
+/**
+ * Sends the record again in a request of its own, unchanged, for an error that
+ * may come from what it was batched with rather than from the record itself.
+ * Per-record, unlike `retry`, which re-runs a whole failed API call.
+ */
+interface RetrySeparatelySolver extends Solver {
+    action: 'retry_separately';
+}
+
 interface RetrySolver extends Solver {
     action: 'retry';
     maxAttempts?: number;
@@ -209,7 +218,7 @@ interface FallbackSolver extends Solver {
     fallbackAction: 'skip' | 'log_and_continue';
 }
 
-type SolverType = FixSolver | SkipSolver | MatchSolver | ExtractSolver | AppendRandomSolver | RetrySolver | BackoffSolver | FallbackSolver;
+type SolverType = FixSolver | SkipSolver | MatchSolver | ExtractSolver | AppendRandomSolver | RetrySeparatelySolver | RetrySolver | BackoffSolver | FallbackSolver;
 
 const UNHANDLED_ERROR_BEHAVIORS = ['skip', 'saveAndExit'];
 
@@ -309,6 +318,7 @@ export {
     MatchSolver,
     ExtractSolver,
     AppendRandomSolver,
+    RetrySeparatelySolver,
     RetrySolver,
     BackoffSolver,
     FallbackSolver,

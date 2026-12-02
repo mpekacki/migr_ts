@@ -307,6 +307,10 @@ class IO {
         this.onOutput(this.buildIOEvent('output', 'using_solver', { recordId, solver, solverAction: 'append_random' }));
     }
 
+    public retryingSeparatelyUsingSolver(recordId: string, solver: string) {
+        this.onOutput(this.buildIOEvent('output', 'using_solver', { recordId, solver, solverAction: 'retry_separately' }));
+    }
+
     public error(message: string) {
         this.onOutput(this.buildIOEvent('output', 'error', { message }));
     }

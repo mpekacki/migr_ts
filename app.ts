@@ -27,6 +27,7 @@ const USER_INPUTS = {
     fix: 'f',
     retry: 'r',
     retryAll: 'ra',
+    retrySeparately: 'rs',
     match: 'm',
     saveAndExit: 'h',
     addSolver: 'a',
@@ -300,6 +301,14 @@ class MigrationRunner {
      */
     private skipAllInBatch = false;
     private skipAllUntilEnd = false;
+    /**
+     * Records whose next attempt - insert or update - goes out in a request of its
+     * own rather than batched with the others, because the failure may have been
+     * caused by what it was sent with. Set by the `rs` answer and the
+     * `retry_separately` solver, and taken off when that request is sent, so it
+     * covers one attempt: a plain retry after it batches the record again.
+     */
+    private retrySeparately = new Set<string>();
 
     private get skippingUnhandledErrors(): boolean {
         return this.skipAllInBatch || this.skipAllUntilEnd;
@@ -1183,6 +1192,7 @@ class MigrationRunner {
     private dequeueRecord(recordId: string): void {
         this.queued.delete(recordId);
         this.readinessPending.delete(recordId);
+        this.retrySeparately.delete(recordId);
         const waiting = this.waitingOn.get(recordId);
         if (waiting) {
             this.waitingOn.delete(recordId);
@@ -1537,9 +1547,7 @@ class MigrationRunner {
         let retryAll = false;
         this.skipAllInBatch = false;
         let solverAdded = false;
-        const chunks = this.chunking.getChunkIds(toInsert);
-        for (let start = 0; start < chunks.length; start += this.maxConcurrentBatches) {
-            const wave = chunks.slice(start, start + this.maxConcurrentBatches);
+        for (const wave of this.planWaves(toInsert, entry => entry.id, entries => this.chunking.getChunkIds(entries), entry => [entry.id])) {
             // insertChunk turns every failure into per-record results, so one
             // request going wrong cannot cut the others short.
             const saved = await Promise.all(wave.map(chunkRecordIds => this.insertChunk(this.readChunk(chunkRecordIds))));
@@ -1565,6 +1573,31 @@ class MigrationRunner {
             }
         }
         return { exit: false, solverAdded };
+    }
+
+    /**
+     * The waves a pass sends its chunks in. A record to be retried separately
+     * goes first, alone in a request of its own and in a wave of its own - not
+     * even in flight beside other requests, as what else is being written at the
+     * same moment may be what it failed on. Everything else is chunked as usual,
+     * `maxConcurrentBatches` chunks a wave. Planning the attempt is what spends
+     * the record's `retrySeparately`: the one after it is batched again.
+     */
+    private planWaves<T, C>(items: T[], idOf: (item: T) => string, chunk: (items: T[]) => C[], alone: (item: T) => C): C[][] {
+        const waves: C[][] = [];
+        const together: T[] = [];
+        for (const item of items) {
+            if (this.retrySeparately.delete(idOf(item))) {
+                waves.push([alone(item)]);
+            } else {
+                together.push(item);
+            }
+        }
+        const chunks = chunk(together);
+        for (let start = 0; start < chunks.length; start += this.maxConcurrentBatches) {
+            waves.push(chunks.slice(start, start + this.maxConcurrentBatches));
+        }
+        return waves;
     }
 
     /**
@@ -1634,6 +1667,7 @@ class MigrationRunner {
 
     private async processSaveResult(recordId: string, record: SObjectRecord<Schema, string>, savedRecord: SaveResult, retryAll: boolean): Promise<{ exit: boolean, retryAll: boolean, solverAdded: boolean }> {
         let retryRecord = retryAll;
+        let retrySeparately = false;
         let solverAdded = false;
         let migratedRecordId = '';
         if (savedRecord.success) {
@@ -1652,6 +1686,7 @@ class MigrationRunner {
                     return { exit: true, retryAll, solverAdded };
                 }
                 retryRecord = retryRecord || outcome.retry;
+                retrySeparately = retrySeparately || outcome.separately;
                 retryAll = retryAll || outcome.retryAll;
                 if (outcome.matchedId !== undefined) {
                     migratedRecordId = outcome.matchedId;
@@ -1670,6 +1705,8 @@ class MigrationRunner {
         }
         if (!retryRecord) {
             this.setNewRecordId(recordId, migratedRecordId!);
+        } else if (retrySeparately) {
+            this.retrySeparately.add(recordId);
         }
         return { exit: false, retryAll, solverAdded };
     }
@@ -1736,7 +1773,7 @@ class MigrationRunner {
         return this.errors[recordId]?.filter(error => error.phase === phase && error.message === e.message).map(error => error.solver) ?? [];
     }
 
-    private async handleSaveError(recordId: string, record: SObjectRecord<Schema, string>, e: SaveError): Promise<{ retry: boolean, retryAll: boolean, matchedId?: string, solverAdded: boolean, exit: boolean, hidden: boolean }> {
+    private async handleSaveError(recordId: string, record: SObjectRecord<Schema, string>, e: SaveError): Promise<{ retry: boolean, separately: boolean, retryAll: boolean, matchedId?: string, solverAdded: boolean, exit: boolean, hidden: boolean }> {
         const applied = applySolver(recordId, record, e, {
             io: this.io,
             phase: 'insert',
@@ -1748,6 +1785,7 @@ class MigrationRunner {
         let solver = applied.solver;
         let errorFixed = applied.errorFixed;
         let retry = applied.retry;
+        let separately = applied.separately;
         let retryAll = false;
         let matchedId = applied.matchedId;
 
@@ -1764,34 +1802,35 @@ class MigrationRunner {
             } else if (!this.options.fullAuto?.enabled) {
                 const resolution = await this.handleErrorInteractively(recordId, record, e, 'insert');
                 if (resolution.exit) {
-                    return { retry, retryAll, matchedId, solverAdded: false, exit: true, hidden: false };
+                    return { retry, separately, retryAll, matchedId, solverAdded: false, exit: true, hidden: false };
                 }
                 if (resolution.solver) {
                     solver = resolution.solver;
                 }
                 errorFixed = resolution.errorFixed;
                 retry = retry || resolution.retry;
+                separately = separately || resolution.separately;
                 retryAll = resolution.retryAll;
                 if (resolution.matchedId !== undefined) {
                     matchedId = resolution.matchedId;
                 }
                 if (resolution.solverAdded) {
-                    return { retry: true, retryAll, matchedId, solverAdded: true, exit: false, hidden: false };
+                    return { retry: true, separately, retryAll, matchedId, solverAdded: true, exit: false, hidden: false };
                 }
             } else if (this.options.fullAuto?.unhandledErrorBehavior === 'saveAndExit') {
                 await this.saveAndExit();
-                return { retry, retryAll, matchedId, solverAdded: false, exit: true, hidden: false };
+                return { retry, separately, retryAll, matchedId, solverAdded: false, exit: true, hidden: false };
             }
             // fullAuto with 'skip' behavior: fall through and record the error
         }
         if (solver?.hideError) {
-            return { retry, retryAll, matchedId, solverAdded: false, exit: false, hidden: true };
+            return { retry, separately, retryAll, matchedId, solverAdded: false, exit: false, hidden: true };
         }
         if (!(recordId in this.errors)) {
             this.errors[recordId] = [];
         }
         this.errors[recordId].push({ message: e.message, fixed: errorFixed, solver, phase: 'insert' });
-        return { retry, retryAll, matchedId, solverAdded: false, exit: false, hidden: false };
+        return { retry, separately, retryAll, matchedId, solverAdded: false, exit: false, hidden: false };
     }
 
     /**
@@ -1804,8 +1843,8 @@ class MigrationRunner {
      * the update pass to write back, while during the update pass - which is that
      * pass - they are simply what the next attempt sends.
      */
-    private async handleErrorInteractively(recordId: string, record: SObjectRecord<Schema, string>, e: SaveError, phase: SolverPhase): Promise<{ solver?: SolverType, errorFixed: boolean, retry: boolean, retryAll: boolean, matchedId?: string, solverAdded: boolean, exit: boolean }> {
-        const result: { solver?: SolverType, errorFixed: boolean, retry: boolean, retryAll: boolean, matchedId?: string, solverAdded: boolean, exit: boolean } = { errorFixed: false, retry: false, retryAll: false, solverAdded: false, exit: false };
+    private async handleErrorInteractively(recordId: string, record: SObjectRecord<Schema, string>, e: SaveError, phase: SolverPhase): Promise<{ solver?: SolverType, errorFixed: boolean, retry: boolean, separately: boolean, retryAll: boolean, matchedId?: string, solverAdded: boolean, exit: boolean }> {
+        const result: { solver?: SolverType, errorFixed: boolean, retry: boolean, separately: boolean, retryAll: boolean, matchedId?: string, solverAdded: boolean, exit: boolean } = { errorFixed: false, retry: false, separately: false, retryAll: false, solverAdded: false, exit: false };
         const setField = (field: string, value: string | null) => phase === 'insert'
             ? this.setFieldWithLaterUpdate(recordId, record, field, value)
             : setUpdateField(record, field, value);
@@ -1838,6 +1877,11 @@ class MigrationRunner {
                 result.errorFixed = true;
             } else if (userInput === USER_INPUTS.retry) {
                 result.retry = true;
+            } else if (userInput === USER_INPUTS.retrySeparately) {
+                // As retry, but in a request of its own: what the record was
+                // batched with may be what it failed on.
+                result.retry = true;
+                result.separately = true;
             } else if (userInput === USER_INPUTS.retryAll) {
                 result.retryAll = true;
                 result.retry = true;
@@ -2051,9 +2095,13 @@ class MigrationRunner {
         const toRetry: Record<string, any> = {};
         let retryAll = false;
         this.skipAllInBatch = false;
-        const chunks: Record<string, any>[] = this.chunking.getChunks(records);
-        for (let start = 0; start < chunks.length; start += this.maxConcurrentBatches) {
-            const wave = chunks.slice(start, start + this.maxConcurrentBatches);
+        const waves = this.planWaves(
+            Object.keys(records),
+            recordId => recordId,
+            recordIds => this.chunking.getChunks(Object.fromEntries(recordIds.map(recordId => [recordId, records[recordId]]))),
+            recordId => ({ [recordId]: records[recordId] })
+        );
+        for (const wave of waves) {
             const waveResults = await Promise.all(wave.map(chunk => {
                 this.io.updatingRecord(chunk);
                 return this.updateChunk(chunk);
@@ -2077,6 +2125,9 @@ class MigrationRunner {
                     retryAll = outcome.retryAll;
                     if (outcome.retry) {
                         toRetry[recordId] = records[recordId];
+                        if (outcome.separately) {
+                            this.retrySeparately.add(recordId);
+                        }
                     }
                 }
             }
@@ -2129,7 +2180,7 @@ class MigrationRunner {
      * asked for the rest of the pass to be retried unasked, and whether they asked
      * the run to stop.
      */
-    private async handleUpdateErrors(recordId: string, record: any, errors: SaveError[], retryAll: boolean): Promise<{ retry: boolean, retryAll: boolean, exit: boolean }> {
+    private async handleUpdateErrors(recordId: string, record: any, errors: SaveError[], retryAll: boolean): Promise<{ retry: boolean, separately?: boolean, retryAll: boolean, exit: boolean }> {
         if (retryAll) {
             return { retry: true, retryAll, exit: false };
         }
@@ -2137,7 +2188,7 @@ class MigrationRunner {
         // changes the record the next attempt will send, and the report has to name
         // what the org actually rejected.
         const attempted = { ...record };
-        const outcomes: { e: SaveError, solver?: SolverType, errorFixed: boolean, retry: boolean, reported: boolean }[] = [];
+        const outcomes: { e: SaveError, solver?: SolverType, errorFixed: boolean, retry: boolean, separately: boolean, reported: boolean }[] = [];
         for (const e of errors) {
             const applied = applySolver(recordId, record, e, {
                 io: this.io,
@@ -2146,7 +2197,7 @@ class MigrationRunner {
                 usedSolvers: this.usedSolvers(recordId, 'update', e),
                 setField: (field, value) => setUpdateField(record, field, value),
             });
-            const outcome = { e, solver: applied.solver, errorFixed: applied.errorFixed, retry: applied.retry, reported: true };
+            const outcome = { e, solver: applied.solver, errorFixed: applied.errorFixed, retry: applied.retry, separately: applied.separately, reported: true };
             outcomes.push(outcome);
             if (outcome.errorFixed) {
                 continue;
@@ -2163,6 +2214,7 @@ class MigrationRunner {
                 }
                 outcome.errorFixed = resolution.errorFixed;
                 outcome.retry = outcome.retry || resolution.retry;
+                outcome.separately = outcome.separately || resolution.separately;
                 retryAll = resolution.retryAll;
                 // A solver added here has not been tried on anything yet: send the
                 // record again and let applySolver find it on the failure that comes
@@ -2199,6 +2251,7 @@ class MigrationRunner {
         // this record's update is not to happen, whatever the others changed.
         return {
             retry: outcomes.some(outcome => outcome.retry) && !outcomes.some(outcome => outcome.solver?.action === 'skip'),
+            separately: outcomes.some(outcome => outcome.separately),
             retryAll,
             exit: false
         };

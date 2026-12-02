@@ -108,6 +108,8 @@ function formatEvent(event: IOEvent): string {
                     return `extracting column name from error: ${d?.error}`;
                 case 'append_random':
                     return `appending random to record ${d?.recordId} using solver: ${d?.solver}`;
+                case 'retry_separately':
+                    return `retrying record ${d?.recordId} separately using solver: ${d?.solver}`;
                 default:
                     return `fixing using solver: ${d?.solverMessage}`;
             }
@@ -224,6 +226,7 @@ function formatErrorPrompt(isInsert: boolean, d: any): string {
     const options = [
         { key: 'f', label: 'Fix' },
         { key: 'r', label: 'Retry' },
+        { key: 'rs', label: 'Retry Separately' },
         { key: 'ra', label: 'Retry All' },
         ...(isInsert ? [{ key: 'm', label: 'Match' }] : []),
         { key: 'h', label: 'Save and Exit' },

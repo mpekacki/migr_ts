@@ -205,7 +205,7 @@ function* valueStep(title: string, ctx: JsonHelperContext, name: string): Steps<
 function* solverSteps(ctx: JsonHelperContext): Steps<SolverType> {
     // retry, backoff and fallback are left out: they act on a failed API call,
     // never on the per-record error this prompt is about.
-    const action = yield* choose<'fix' | 'skip' | 'match' | 'extract_column' | 'append_random'>('What should the solver do?', [
+    const action = yield* choose<'fix' | 'skip' | 'match' | 'extract_column' | 'append_random' | 'retry_separately'>('What should the solver do?', [
         { label: 'fix', hint: 'set fields to given values and retry', value: 'fix' },
         { label: 'skip', hint: 'skip the record', value: 'skip' },
         // An update has no record to match away to.
@@ -214,6 +214,7 @@ function* solverSteps(ctx: JsonHelperContext): Steps<SolverType> {
             : []),
         { label: 'extract_column', hint: 'drop or replace the field the error names, and retry', value: 'extract_column' },
         { label: 'append_random', hint: 'append a random suffix to fields, and retry', value: 'append_random' },
+        { label: 'retry_separately', hint: 'retry the record unchanged, in a request of its own', value: 'retry_separately' },
     ]);
 
     let solver: Record<string, unknown>;

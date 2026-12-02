@@ -330,6 +330,7 @@ export function applyEvent(state: MigrationState, event: IOEvent): void {
                 d.solverAction === 'skip' ? `Skipped ${d.recordId} via solver` :
                 d.solverAction === 'extract_column' ? 'Extracted column from error' :
                 d.solverAction === 'append_random' ? `Appended random to ${d.recordId}` :
+                d.solverAction === 'retry_separately' ? `Retrying ${d.recordId} separately` :
                 `Applied solver: ${d.solverMessage ?? ''}`;
             if (d.solverAction === 'skip') state.skipped++;
             if (d.solverAction === 'match') state.matched++;
