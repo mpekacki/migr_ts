@@ -79,7 +79,7 @@ export class DefaultSalesforceClient implements SalesforceClient {
                 }
             });
         } else {
-            throw new Error('Org authentication missing: provide either orgAlias or orgUrl + orgToken');
+            throw new Error('Org authentication missing: provide either an org alias, or an org URL with an access token (in the config, in a token file, or in MIGR_TS_SOURCE_ORG_TOKEN / MIGR_TS_TARGET_ORG_TOKEN)');
         }
         
         const connection = await Connection.create({ authInfo });

@@ -55,6 +55,22 @@ It also **writes a history file** — `{targetOrg}__history.json` in the working
 
 Two cheap ways to rehearse: set `targetSqlite` (or `targetFile`) to export the record graph without touching an org, or set `files.enabled: false` to leave file contents behind while you check the shape of what gets pulled in.
 
+## Access tokens
+
+An org connected by alias needs nothing else: the Salesforce CLI keeps its credentials encrypted. An org connected by URL needs an access token, and a token written into the config travels wherever the config does. Two ways keep it out:
+
+- **A token file** — `sourceOrgTokenFile` / `targetOrgTokenFile` name a file holding just the token. Keep it outside the project and readable only by you (`chmod 600` on Linux/macOS; on Windows, a file in your user profile is private by default).
+- **Environment variables** — with neither a token nor a token file in the config, the token is read from `MIGR_TS_SOURCE_ORG_TOKEN` / `MIGR_TS_TARGET_ORG_TOKEN`. This is how CI systems pass secrets, and it works the same on every platform:
+
+  ```bash
+  export MIGR_TS_SOURCE_ORG_TOKEN=$(sf org display -o src --json | jq -r .result.accessToken)
+  ```
+  ```powershell
+  $env:MIGR_TS_SOURCE_ORG_TOKEN = (sf org display -o src --json | ConvertFrom-Json).result.accessToken
+  ```
+
+What the config names wins over the environment. There is no command-line option for a token on purpose: command lines show up in process listings and shell history. If you have a token but no alias, `sf org login access-token --instance-url <url> --alias <alias>` stores it with the Salesforce CLI, after which the alias works.
+
 ## Configuration
 
 [config.json](config.json) is a starting point rather than an exhaustive one: it carries a curated set of matchers for the standard and setup objects a migration usually drags in, plus a couple of solvers. The full field list is below.
@@ -64,7 +80,8 @@ The config is read as JSON with comments: `//` line comments, `/* */` block comm
 | Field | Description |
 |-------|-------------|
 | `sourceOrg` / `targetOrg` | Org aliases (as known to the Salesforce CLI) |
-| `sourceOrgUrl` / `sourceOrgToken`<br>`targetOrgUrl` / `targetOrgToken` | Connect by instance URL and access token instead of an alias |
+| `sourceOrgUrl` / `sourceOrgToken`<br>`targetOrgUrl` / `targetOrgToken` | Connect by instance URL and access token instead of an alias. To keep the token out of the config, see [Access tokens](#access-tokens) |
+| `sourceOrgTokenFile` / `targetOrgTokenFile` | A file holding the access token, instead of `sourceOrgToken` / `targetOrgToken` (naming both is refused). The file holds the token alone; surrounding whitespace and a trailing newline are ignored |
 | `recordIds` | Record IDs to start the migration from |
 | `recordQueries` | SOQL queries run against the source org; every record they return is a starting record, as if its id were in `recordIds` (the two combine, duplicates counted once). Each query must select `Id`, e.g. `["SELECT Id FROM Account WHERE Industry = 'Banking'"]`. A query that fails stops the run before anything is fetched. Not available with `sourceFile` / `sourceSqlite` |
 | `relatedRecordDepthLimit` | How many levels of related records to fetch. **There is no default — omit it and the fetch is not depth-limited**, which from a well-connected record can pull in a large part of the org |

@@ -35,6 +35,8 @@ import {
     createFussyCustObjD,
     createRecord,
     createTokenAuthConfig,
+    writeTokenFile,
+    withEnv,
     defaultMatchers,
     extractFussyColumnSolver,
     fixAlwaysFailsSolver,
@@ -152,6 +154,39 @@ export const e2eScenarios: E2EScenario[] = [
 
         const config = createTokenAuthConfig(ctx, [account.id]);
         const { parsedOutput } = await ctx.runMigration(config);
+
+        assertRecordMigrated(parsedOutput, account.id);
+    }),
+
+    scenario('url and token auth, tokens in files', async (ctx: E2EContext) => {
+        const account = await createAccount(ctx.sourceOrg, 'Cloud Kicks');
+
+        const config = {
+            sourceOrgUrl: ctx.sourceOrg.instanceUrl,
+            sourceOrgTokenFile: writeTokenFile('source', ctx.sourceOrg.accessToken),
+            targetOrgUrl: ctx.targetOrg.instanceUrl,
+            targetOrgTokenFile: writeTokenFile('target', ctx.targetOrg.accessToken),
+            recordIds: [account.id],
+            matchers: defaultMatchers
+        };
+        const { parsedOutput } = await ctx.runMigration(config);
+
+        assertRecordMigrated(parsedOutput, account.id);
+    }),
+
+    scenario('url and token auth, tokens in environment variables', async (ctx: E2EContext) => {
+        const account = await createAccount(ctx.sourceOrg, 'Cloud Kicks');
+
+        const config = {
+            sourceOrgUrl: ctx.sourceOrg.instanceUrl,
+            targetOrgUrl: ctx.targetOrg.instanceUrl,
+            recordIds: [account.id],
+            matchers: defaultMatchers
+        };
+        const { parsedOutput } = await withEnv({
+            MIGR_TS_SOURCE_ORG_TOKEN: ctx.sourceOrg.accessToken,
+            MIGR_TS_TARGET_ORG_TOKEN: ctx.targetOrg.accessToken
+        }, () => ctx.runMigration(config));
 
         assertRecordMigrated(parsedOutput, account.id);
     }),

@@ -291,6 +291,44 @@ export const UNCOMPILABLE_APEX = 'this is not apex at all';
 
 const APEX_SCRIPT_PREFIX = 'apex_test_';
 
+/**
+ * Writes an access token to a file for `sourceOrgTokenFile` /
+ * `targetOrgTokenFile` and returns its path - in the working directory, like
+ * writeApexScript, and cleaned up by cleanupMigrationArtifacts. The trailing
+ * newline is what an editor leaves, and the run has to drop it.
+ */
+export function writeTokenFile(name: string, token: string): string {
+    const filePath = `./${TOKEN_FILE_PREFIX}${name}.txt`;
+    fs.writeFileSync(filePath, token + '\n');
+    return filePath;
+}
+
+const TOKEN_FILE_PREFIX = 'token_test_';
+
+/**
+ * Runs `body` with environment variables set, restoring the previous values
+ * after. Both contexts see them: the mock suite runs in this process, and the
+ * live suite passes this process's environment to the CLI it starts.
+ */
+export async function withEnv<T>(vars: Record<string, string>, body: () => Promise<T>): Promise<T> {
+    const previous: Record<string, string | undefined> = {};
+    for (const [name, value] of Object.entries(vars)) {
+        previous[name] = process.env[name];
+        process.env[name] = value;
+    }
+    try {
+        return await body();
+    } finally {
+        for (const [name, value] of Object.entries(previous)) {
+            if (value === undefined) {
+                delete process.env[name];
+            } else {
+                process.env[name] = value;
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Input handlers
 // ---------------------------------------------------------------------------
@@ -421,7 +459,7 @@ export function cleanupMigrationArtifacts(targetOrgAlias: string) {
         }
     }
     for (const file of fs.readdirSync('.')) {
-        if (file.startsWith(APEX_SCRIPT_PREFIX) && file.endsWith('.apex')) {
+        if ((file.startsWith(APEX_SCRIPT_PREFIX) && file.endsWith('.apex')) || (file.startsWith(TOKEN_FILE_PREFIX) && file.endsWith('.txt'))) {
             fs.unlinkSync(file);
         }
     }

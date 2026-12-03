@@ -173,7 +173,10 @@ async function runMigration(config: any, inputHandler: InputHandler = ['y'], out
     if (outputFile) {
         command += ` --output-file ${outputFile}`;
     }
-    const child = exec(command);
+    // Explicitly: Jest gives each test file a copy of process.env, and exec,
+    // left to itself, would hand the CLI the real one - missing any variable a
+    // scenario set (withEnv).
+    const child = exec(command, { env: process.env });
     let exitCalled = false;
     const sendInput = (input: string) => {
         console.log(`sending input: ${input}`);
