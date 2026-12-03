@@ -13,6 +13,7 @@ import FileTransfer from './files';
 import MigrationHistory from './history';
 import { applySolver, handleJsforceError as solveJsforceError, SolverPhase } from './solvers';
 import ApexScripts, { validateApexOptions } from './apex';
+import { resolveOrgToken, validateOrgTokenOptions } from './org-auth';
 import { OriginKind, PathStep, RecordOrigin, RetrievedRecord, recordLabel, tracePath } from './record-paths';
 import { RecordStore, RecordTable, createRecordStore, validateRecordStoreOptions } from './record-store';
 import { makeBreather } from './event-loop';
@@ -335,6 +336,7 @@ class MigrationRunner {
         this.isMigrateToFile = options.targetFile !== undefined || options.targetSqlite !== undefined;
         this.isMigrateFromFile = options.sourceFile !== undefined || options.sourceSqlite !== undefined;
         validateApexOptions(options, this.isMigrateToFile);
+        validateOrgTokenOptions(options, this.isMigrateFromFile, this.isMigrateToFile);
         validateFullAutoOptions(options);
         validateSolverOptions(options);
         validateRecordQueryOptions(options, this.isMigrateFromFile);
@@ -505,10 +507,10 @@ class MigrationRunner {
     private async initializeClients(): Promise<void> {
         const clientPromises: Promise<SalesforceClient>[] = [];
         if (!this.isMigrateFromFile) {
-            clientPromises.push(this.createSalesforceClient(this.options.sourceOrg, this.options.sourceOrgUrl, this.options.sourceOrgToken, 'source'));
+            clientPromises.push(this.createSalesforceClient(this.options.sourceOrg, this.options.sourceOrgUrl, 'source'));
         }
         if (!this.isMigrateToFile) {
-            clientPromises.push(this.createSalesforceClient(this.options.targetOrg, this.options.targetOrgUrl, this.options.targetOrgToken, 'target'));
+            clientPromises.push(this.createSalesforceClient(this.options.targetOrg, this.options.targetOrgUrl, 'target'));
         }
         const clients = await Promise.all(clientPromises);
         this.sourceClient = this.isMigrateFromFile ? (clients.length > 0 ? clients[0] : null) : clients[0];
@@ -2323,7 +2325,14 @@ class MigrationRunner {
 
     // --- Helper methods ---
 
-    private async createSalesforceClient(orgAlias: string | undefined, orgUrl: string | undefined, orgToken: string | undefined, orgType: 'source' | 'target'): Promise<SalesforceClient> {
+    private async createSalesforceClient(orgAlias: string | undefined, orgUrl: string | undefined, orgType: 'source' | 'target'): Promise<SalesforceClient> {
+        // From the config, a token file or the environment - see org-auth.ts.
+        let orgToken: string | undefined;
+        try {
+            orgToken = resolveOrgToken(this.options, orgType);
+        } catch (error) {
+            throw new Error(`${orgType.charAt(0).toUpperCase() + orgType.slice(1)} org authentication failed: ${error.message}`);
+        }
         if (this.clientFactory) {
             try {
                 if (orgType === 'source') {

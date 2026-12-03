@@ -13,8 +13,16 @@ interface Options {
     targetOrg: string;
     sourceOrgUrl?: string;
     sourceOrgToken?: string;
+    /**
+     * A file holding the source org's access token, to keep it out of the config
+     * (org-auth.ts). Refused next to `sourceOrgToken`; with neither, the token is
+     * read from MIGR_TS_SOURCE_ORG_TOKEN.
+     */
+    sourceOrgTokenFile?: string;
     targetOrgUrl?: string;
     targetOrgToken?: string;
+    /** As `sourceOrgTokenFile`, for the target org (MIGR_TS_TARGET_ORG_TOKEN). */
+    targetOrgTokenFile?: string;
     targetFile?: string;
     targetSqlite?: string;
     historyFilePath?: string;
