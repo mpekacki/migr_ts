@@ -123,6 +123,12 @@ describe('solver helper', () => {
         expect(JSON.parse(helper.result!).changeFields).toEqual([{ field: 'Name', length: 4 }]);
     });
 
+    it('builds retry_separately, which needs nothing but the message', () => {
+        const helper = solver();
+        answer(helper, 'retry_separately', 'Exactly', 'Yes');
+        expect(JSON.parse(helper.result!)).toMatchObject({ action: 'retry_separately', exact: true });
+    });
+
     it('does not offer match during the update pass', () => {
         expect(helperChoices(solver({ phase: 'update' }).step!, '').map(c => c.label)).not.toContain('match');
     });

@@ -126,6 +126,7 @@ describe('event-formatter', () => {
             expect(result).toContain('duplicate value');
             expect(result).toContain('Fix (f)');
             expect(result).toContain('Skip (s)');
+            expect(result).toContain('Retry Separately (rs)');
             expect(result).toContain('Skip All (sa)');
             expect(result).toContain('Auto Skip (until end of run) (as)');
         });
@@ -249,6 +250,11 @@ describe('event-formatter', () => {
         it('should format using_solver with append_random action', () => {
             const event = new IOEvent('output', 'using_solver', { recordId: '001', solver: 'mySolver', solverAction: 'append_random' });
             expect(format(event)).toBe('appending random to record 001 using solver: mySolver');
+        });
+
+        it('should format using_solver with retry_separately action', () => {
+            const event = new IOEvent('output', 'using_solver', { recordId: '001', solver: 'mySolver', solverAction: 'retry_separately' });
+            expect(format(event)).toBe('retrying record 001 separately using solver: mySolver');
         });
 
         it('should format updating_record with type counts', () => {

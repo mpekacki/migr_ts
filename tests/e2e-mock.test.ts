@@ -33,6 +33,7 @@ import {
     createFile,
     createRecord,
     defaultMatchers,
+    extractFussyColumnSolver,
     fixAlwaysFailsSolver,
     insertAccount,
     readFile,
@@ -515,6 +516,136 @@ test('quitting at a failure keeps every record the batches sent with it created'
     for (const id of created) {
         expect(parsedOutput.allMigratedRecords[id]).toBeTruthy();
     }
+});
+
+/**
+ * An error the org reports only while the record shares a request with others -
+ * the kind a record cannot be fixed out of, only sent on its own.
+ */
+const BATCHED_ERROR = 'UNABLE_TO_LOCK_ROW: unable to obtain exclusive access to this record';
+
+function failWhenBatched(operation: 'bulkCreate' | 'bulkUpdate', isLoner: (record: any) => boolean): void {
+    const original = targetOrg[operation].bind(targetOrg);
+    targetOrg[operation] = (records: any[]) => records.length === 1
+        ? original(records)
+        : records.map(record => isLoner(record)
+            ? { id: '', success: false, errors: [{ message: BATCHED_ERROR, fields: [], statusCode: 'UNABLE_TO_LOCK_ROW' }] }
+            : original([record])[0]);
+}
+
+/**
+ * The loner and the Account the Contact looks up go in the first batch; the
+ * loner's retry is ready at the same time as the Contact, so a plain retry would
+ * batch the two together again.
+ */
+async function createLonerAndContact(ctx: E2EContext): Promise<{ loner: string, account: string, contact: string }> {
+    const loner = (await createAccount(ctx.sourceOrg, 'Loner')).id;
+    const account = (await createAccount(ctx.sourceOrg, 'Parent')).id;
+    const contact = (await createRecord(ctx.sourceOrg, 'Contact', { LastName: 'Child', AccountId: account })).id;
+    failWhenBatched('bulkCreate', record => record.Name === 'Loner');
+    return { loner, account, contact };
+}
+
+function savedBatches(capturedOutput: IOEvent[], type: 'saving_records' | 'updating_record'): string[][] {
+    return capturedOutput.filter(event => event.type === type).map(event => event.data.records.map((record: any) => record.Name ?? record.LastName));
+}
+
+test('a record retried separately is inserted in a request of its own', async () => {
+    const ctx = createContext();
+    const { loner, account, contact } = await createLonerAndContact(ctx);
+
+    const prompts: string[] = [];
+    const { parsedOutput, capturedOutput } = await ctx.runMigration(createBasicConfig(ctx, [loner, contact]), async (ioEvent, sendInput) => {
+        if (ioEvent.category === 'input' && ioEvent.type === 'confirm_migration') {
+            sendInput('y');
+        } else if (ioEvent.category === 'input' && ioEvent.type === 'insert_error') {
+            prompts.push(ioEvent.data.recordId);
+            sendInput('rs');
+        }
+    });
+
+    expect(prompts).toEqual([loner]);
+    // the retry goes first, alone; the Contact that became ready with it goes after
+    expect(savedBatches(capturedOutput, 'saving_records')).toEqual([['Loner', 'Parent'], ['Loner'], ['Child']]);
+    for (const id of [loner, account, contact]) {
+        expect(parsedOutput.allMigratedRecords[id]).toBeTruthy();
+    }
+    expect(parsedOutput.errors[loner][0].fixed).toBe(true);
+});
+
+test('a plain retry batches the record with the others again', async () => {
+    const ctx = createContext();
+    const { loner, contact } = await createLonerAndContact(ctx);
+
+    const answers = ['r', 'rs'];
+    const { parsedOutput, capturedOutput } = await ctx.runMigration(createBasicConfig(ctx, [loner, contact]), async (ioEvent, sendInput) => {
+        if (ioEvent.category === 'input' && ioEvent.type === 'confirm_migration') {
+            sendInput('y');
+        } else if (ioEvent.category === 'input' && ioEvent.type === 'insert_error') {
+            sendInput(answers.shift()!);
+        }
+    });
+
+    expect(answers).toEqual([]);
+    // the retry separately covers one attempt only: nothing is left to batch it with afterwards
+    expect(savedBatches(capturedOutput, 'saving_records')).toEqual([['Loner', 'Parent'], ['Loner', 'Child'], ['Loner']]);
+    expect(parsedOutput.allMigratedRecords[loner]).toBeTruthy();
+});
+
+test('a retry_separately solver sends the record on its own without asking', async () => {
+    const ctx = createContext();
+    const { loner, account, contact } = await createLonerAndContact(ctx);
+
+    const { parsedOutput, capturedOutput } = await ctx.runMigration(createBasicConfig(ctx, [loner, contact], {
+        solvers: [{ action: 'retry_separately', message: 'UNABLE_TO_LOCK_ROW' }]
+    }));
+
+    expect(capturedOutput.filter(event => event.type === 'using_solver').map(event => event.data))
+        .toEqual([{ recordId: loner, solver: 'UNABLE_TO_LOCK_ROW', solverAction: 'retry_separately' }]);
+    expect(savedBatches(capturedOutput, 'saving_records')).toEqual([['Loner', 'Parent'], ['Loner'], ['Child']]);
+    for (const id of [loner, account, contact]) {
+        expect(parsedOutput.allMigratedRecords[id]).toBeTruthy();
+    }
+    expect(parsedOutput.errors[loner][0]).toMatchObject({ fixed: true, solver: { action: 'retry_separately' } });
+});
+
+test('a record whose update is retried separately is updated in a request of its own', async () => {
+    const ctx = createContext();
+    // "blocked" is only refused on create: the solver gets each record in, and the
+    // update pass writes the value back.
+    const sourceIds = (await ctx.sourceOrg.createAll('Custom_Object_D__c', ['Loner', 'Other 1', 'Other 2'].map(Name => ({ Name }))))
+        .map(result => result.id);
+    await ctx.sourceOrg.updateAll('Custom_Object_D__c', sourceIds.map(Id => ({ Id, Fussy_Field_1__c: 'blocked' })));
+    const targetId = (name: string) => targetOrg.records('Custom_Object_D__c').find(record => record.Name === name)?.Id;
+    failWhenBatched('bulkUpdate', record => record.Id === targetId('Loner'));
+    // Other 1 fails its first update for a reason of its own, and is retried
+    // plainly - so it is what the loner would be batched with the second time.
+    const update = targetOrg.bulkUpdate.bind(targetOrg);
+    let otherFailed = false;
+    targetOrg.bulkUpdate = (records: any[]) => update(records).map((result, i) => {
+        if (records[i].Id !== targetId('Other 1') || otherFailed) {
+            return result;
+        }
+        otherFailed = true;
+        return { id: '', success: false, errors: [{ message: 'Something else', fields: [], statusCode: 'UNKNOWN_EXCEPTION' }] };
+    });
+
+    const prompts: string[] = [];
+    const { parsedOutput, capturedOutput } = await ctx.runMigration(createBasicConfig(ctx, sourceIds, { solvers: [extractFussyColumnSolver('ok')] }), async (ioEvent, sendInput) => {
+        if (ioEvent.category === 'input' && ioEvent.type === 'confirm_migration') {
+            sendInput('y');
+        } else if (ioEvent.category === 'input' && ioEvent.type === 'update_error') {
+            prompts.push(ioEvent.data.recordId);
+            sendInput(ioEvent.data.recordId === sourceIds[0] ? 'rs' : 'r');
+        }
+    });
+
+    expect(prompts).toEqual([sourceIds[0], sourceIds[1]]);
+    const updates = capturedOutput.filter(event => event.type === 'updating_record').map(event => event.data.records.map((record: any) => record.Id));
+    // the first pass sends all three; the second the loner on its own, then Other 1
+    expect(updates).toEqual([[targetId('Loner'), targetId('Other 1'), targetId('Other 2')], [targetId('Loner')], [targetId('Other 1')]]);
+    expect(targetOrg.records('Custom_Object_D__c').map(record => record.Fussy_Field_1__c)).toEqual(['blocked', 'blocked', 'blocked']);
+    expect(parsedOutput.errors[sourceIds[0]].find((error: any) => error.phase === 'update')).toMatchObject({ fixed: true });
 });
 
 test('a batch limit that is not a positive whole number fails the run', async () => {

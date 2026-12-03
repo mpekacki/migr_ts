@@ -7,6 +7,8 @@ export interface SolverOutcome {
     solver?: SolverType;
     errorFixed: boolean;
     retry: boolean;
+    /** The retry goes out in a request of its own rather than batched with other records. */
+    separately: boolean;
     matchedId?: string;
 }
 
@@ -72,7 +74,7 @@ export function applySolver(
     e: SaveError,
     ctx: SolverContext
 ): SolverOutcome {
-    const result: SolverOutcome = { errorFixed: false, retry: false };
+    const result: SolverOutcome = { errorFixed: false, retry: false, separately: false };
     if (!ctx.solvers) {
         return result;
     }
@@ -129,6 +131,13 @@ export function applySolver(
         }
         result.errorFixed = true;
         result.retry = true;
+    } else if (solver.action === 'retry_separately') {
+        // Nothing about the record changes: what it was batched with may be what
+        // it failed on, so it is sent again on its own.
+        ctx.io.retryingSeparatelyUsingSolver(recordId, solver.message);
+        result.errorFixed = true;
+        result.retry = true;
+        result.separately = true;
     }
     return result;
 }
