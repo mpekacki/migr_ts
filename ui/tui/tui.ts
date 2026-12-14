@@ -1,5 +1,5 @@
 import IOEvent, { JsonHelperContext } from '../../ioevent';
-import { UI } from '../ui';
+import { needsAnswer, UI } from '../ui';
 import { getFormatter } from '../event-formatter';
 import { helperChoices, HelperStep, JsonHelper } from '../json-helper';
 import { ansi, screen } from './ansi';
@@ -53,6 +53,8 @@ export class TuiUI implements UI {
     private helperContext: JsonHelperContext | null = null;
     /** The helper building the answer. Without a step left it has built it, and the input line holds the result. */
     private helper: JsonHelper | null = null;
+    /** Enter on an empty line does nothing at this prompt (ui.ts needsAnswer). */
+    private blankIgnored = false;
     private helperCursor = 0;
     /** The overlay the prompt itself puts up, which the helper stands in for. */
     private promptOverlay: string[] = [];
@@ -110,6 +112,7 @@ export class TuiUI implements UI {
         this.state.overlay = this.promptOverlay;
         this.helperContext = question.data?.helper ?? null;
         this.helper = null;
+        this.blankIgnored = needsAnswer(question);
         this.promptActive = true;
         this.inputBuffer = '';
         this.scrollOffset = 0; // start at the top of the summary
@@ -202,6 +205,7 @@ export class TuiUI implements UI {
         }
         if (this.helper && this.handleHelperKey(this.helper, s)) return false;
         if (s === '\r' || s === '\n') {                              // Enter
+            if (this.blankIgnored && this.inputBuffer.trim() === '') return false;
             // Nothing to send is how the helper is asked for.
             if (!this.helperContext || this.inputBuffer.trim() !== '') return true;
             this.switchView('main');

@@ -1,6 +1,6 @@
 import { terminal } from 'terminal-kit';
 import IOEvent from '../../ioevent';
-import { UI } from '../ui';
+import { needsAnswer, UI } from '../ui';
 import { getFormatter } from '../event-formatter';
 import { helperChoices, JsonHelper } from '../json-helper';
 import readline from 'readline';
@@ -28,7 +28,9 @@ export class TerminalKitUI implements UI {
 
     async prompt(question: IOEvent): Promise<string> {
         for (;;) {
-            const answer = await this.ask(this.formatter(question));
+            let answer = await this.ask(this.formatter(question));
+            // readline has already moved to a new line; wait there without repeating the question.
+            while (needsAnswer(question) && answer.trim() === '') answer = await this.ask('');
             if (!question.data?.helper || answer.trim() !== '') return answer;
             const built = await this.runHelper(new JsonHelper(question.data.helper));
             if (built !== null) return built;

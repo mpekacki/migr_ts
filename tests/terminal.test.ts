@@ -77,6 +77,29 @@ describe('TerminalKitUI', () => {
             expect(mockQuestion).toHaveBeenCalledWith('test message', expect.any(Function));
             expect(result).toBe('user response');
         });
+
+        it('waits through blank lines at the confirmation without asking it again', async () => {
+            const ui = new TerminalKitUI(false);
+            const answers = ['', '   ', 'n'];
+            mockQuestion.mockImplementation((question: string, callback: (answer: string) => void) => {
+                callback(answers.shift()!);
+            });
+
+            const result = await ui.prompt(new IOEvent('input', 'confirm_migration'));
+
+            expect(result).toBe('n');
+            expect(mockQuestion.mock.calls.map(([text]) => text)).toEqual(['test message', '', '']);
+        });
+
+        it('passes a blank line through at a prompt that may take one', async () => {
+            const ui = new TerminalKitUI(false);
+            mockQuestion.mockImplementation((question: string, callback: (answer: string) => void) => {
+                callback('');
+            });
+
+            expect(await ui.prompt(new IOEvent('input', 'insert_error'))).toBe('');
+            expect(mockQuestion).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe('close', () => {
